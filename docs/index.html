@@ -221,7 +221,7 @@ mark{background:var(--warn-bg);color:inherit;border-radius:2px}
 .ch{min-width:0;overflow:hidden}.ch small{overflow:hidden}
 .explain .op.good,.explain .ex b.op.good{color:var(--ok)}.explain .op.bad,.explain .ex b.op.bad{color:var(--bad)}.explain .op.mid,.explain .ex b.op.mid{color:var(--accent-dark)}
 .op{font-weight:800;padding:0 4px;border-radius:5px;white-space:nowrap}.op.good{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}.op.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent)}.op.mid{color:var(--accent-dark);background:color-mix(in srgb,var(--accent) 12%,transparent)}
-.covbar{flex-direction:column;align-items:stretch!important}.cvtop{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}.cvl{margin:4px 0 0;padding-left:20px;font-size:.78rem;line-height:1.6}.covbar p.cveff{margin:6px 0 0;flex:none}
+.covbar{flex-direction:column;align-items:stretch!important}.adfix{margin-top:8px;font-size:.8rem}.adfix summary{cursor:pointer;color:var(--fg)}.adfix-t{overflow-x:auto;max-height:280px;overflow-y:auto;margin-top:6px}.adfix table{border-collapse:collapse;width:100%;font-size:.76rem}.adfix th,.adfix td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}.adfix .mono{font-family:var(--code)}.cvtop{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}.cvl{margin:4px 0 0;padding-left:20px;font-size:.78rem;line-height:1.6}.covbar p.cveff{margin:6px 0 0;flex:none}
 .legend b{color:var(--accent-dark);font-weight:600}
 .tablebox tfoot td{position:sticky;bottom:0;z-index:1;background:var(--accent-soft);border-top:2px solid var(--accent);font-weight:600}
 .tablebox tfoot td:first-child{z-index:2;background:var(--accent-soft)}
@@ -656,8 +656,28 @@ function applyChanges(base,ch){const out={sr:{...base.sr},subs:{...base.subs},re
   for(const no in ch.sr)out.sr[no]=ch.sr[no];for(const h in ch.subs)out.subs[h]=ch.subs[h];return out}
 /* the page an ad lives on (from its creative); filled as account data loads */
 const AD_PAGE=new Map();
-function refreshAdPages(){Object.values(S.data).forEach(d=>d&&d.ads&&d.ads.forEach(a=>{const p=[...a.pages][0];if(p)AD_PAGE.set(a.id,p)}))}
-const adsOf=r=>r&&r.ad?String(r.ad).split(","):[];
+/* every real ad id we know (loaded ads + every ad that spent since the CRM began), used to repair mistyped adsId */
+const KNOWN_ADS=new Set(),AD_NAME=new Map(),AD_FIX=new Map();
+const knownSig=()=>AD_PAGE.size+"|"+Object.values(typeof BENCH!=="undefined"?BENCH:{}).reduce((t,b)=>t+((b&&b.ids&&b.ids.size)||0),0);
+function refreshAdPages(){Object.values(S.data).forEach(d=>d&&d.ads&&d.ads.forEach(a=>{const p=[...a.pages][0];if(p)AD_PAGE.set(a.id,p);KNOWN_ADS.add(a.id);if(a.name)AD_NAME.set(a.id,a.name)}));
+  AD_PAGE.forEach((p,id)=>KNOWN_ADS.add(id));
+  if(typeof BENCH!=="undefined")Object.values(BENCH).forEach(b=>b&&b.ids&&b.ids.forEach(id=>KNOWN_ADS.add(String(id))));
+  AD_FIX.clear()}
+/* edit distance with an early stop: we only care whether two ids are within 2 keystrokes */
+function lev2(a,b){if(Math.abs(a.length-b.length)>2)return 3;let prev=Array.from({length:b.length+1},(_,j)=>j);
+  for(let i=1;i<=a.length;i++){const cur=[i];let lo=i;for(let j=1;j<=b.length;j++){cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));if(cur[j]<lo)lo=cur[j]}
+    if(lo>2)return 3;prev=cur}return prev[b.length]}
+/* a mistyped adsId (a digit missing, extra or wrong) goes to the one real ad within 2 keystrokes, and only when no other ad is as close */
+function fixAd(t){t=String(t).trim();if(!t||KNOWN_ADS.has(t)||!KNOWN_ADS.size)return t;if(AD_FIX.has(t))return AD_FIX.get(t);
+  let best=3,hit=null,tie=false;KNOWN_ADS.forEach(id=>{const d=lev2(t,id);if(d<best){best=d;hit=id;tie=false}else if(d===best)tie=true});
+  /* a full 18-digit id may be a real ad we have not loaded, so it is only repaired for a single wrong digit */
+  const lim=t.length===18?1:2,out=best<=lim&&!tie?hit:t;AD_FIX.set(t,out);return out}
+const adsOf=r=>r&&r.ad?[...new Set(String(r.ad).split(",").map(fixAd).filter(Boolean))]:[];
+/* SRs whose adsId was repaired or still matches no ad, for the warning list */
+function adIdIssues(L){const fixed=[],bad=[];
+  for(const no in L.sr){const r=L.sr[no];if(!r.ad||r.um)continue;String(r.ad).split(",").forEach(t=>{t=t.trim();if(!t||KNOWN_ADS.has(t))return;const f=fixAd(t);
+    if(f!==t)fixed.push({no,d:r.d,raw:t,id:f});else if(t.length!==18)bad.push({no,d:r.d,raw:t})})}
+  const by=(a,b)=>b.d.localeCompare(a.d)||a.no.localeCompare(b.no);return{fixed:fixed.sort(by),bad:bad.sort(by)}}
 function pageOfSr(r){const ads=adsOf(r);return(ads.length&&AD_PAGE.get(ads[0]))||r.p||(r.oc?"_other":r.fx?"_fbx":"")}
 const regDay=(r,h)=>(r.au&&r.au[h])||r.u||r.d;
 /* an SR that lists several ads in adsId gives full credit (1) to every one of them; ev keeps each SR/register/sub once,
@@ -720,14 +740,14 @@ async function maybeSync(){
   }catch(e){LG.err="บันทึกไม่สำเร็จ ("+((e&&e.code)||"error")+")"}
   syncing=false;render();
 }
-let adPageN=-1;
+let adPageN="";
 function recomputeCrm(quiet){
-  refreshAdPages();adPageN=AD_PAGE.size;
+  refreshAdPages();adPageN=knownSig();
   let L={sr:{},subs:{},regs:{}},src="snapshot";
   if(LG.ready&&Object.keys(LG.sr).length){L={sr:LG.sr,subs:LG.subs,regs:LG.regs||{}};src="ledger"}
   if(liveRecs){L=applyChanges(L,mergeLedger(L,liveRecs));src=src==="ledger"?"ledger+live":"live"}
   if(src==="snapshot"){S.crm={...S.crm,src,agg:CRM_SNAPSHOT,aggAd:CRM_SNAPSHOT_AD,ev:CRM_SNAPSHOT_EV,tot:null}}
-  else{const r=aggregateLedger(L);S.crm={...S.crm,src,agg:r.agg,aggAd:r.aggAd,ev:r.ev,tot:r.tot,all:allChannels(L)}}
+  else{const r=aggregateLedger(L);S.crm={...S.crm,src,agg:r.agg,aggAd:r.aggAd,ev:r.ev,tot:r.tot,all:allChannels(L),adIssues:adIdIssues(L)}}
   if(!quiet)render();
 }
 /* read both Google Sheets in full: download as .xlsx (all tabs) and parse with SheetJS */
@@ -1166,7 +1186,7 @@ const CAL_COLS=[["ctr","CTR",true,v=>fmt.pct(v)],["ipr","Impr / 1 inbox",false,f
 const HI_KEYS=new Set(["ctr","hr","reg","sub","res"]);
 /* all-time benchmark: Meta ratios over the account's whole life; register / connect costs over the CRM window (the sheets start 1 Oct 26) */
 const CRM_START="2026-10-01";
-const BENCH={};
+var BENCH={};
 async function loadBench(acct,refresh){
   if(!mcp)return;const today=bkkToday(),key=acct+"|"+today;
   if(!refresh&&BENCH[acct]&&BENCH[acct].key===key)return;
@@ -1204,8 +1224,13 @@ function covBar(cov,T){
     `<p class="cveff">SR ${pctTxt(miss)} ไม่มี adsId จึงไม่ถูกนับให้โฆษณาตัวไหน แปลว่าโฆษณาที่ควรได้ 1 register หรือ 1 connect มีโอกาส ${pctTxt(miss)} ที่จะไม่โชว์ในแถวของมัน `+
     (on?`เลยขยายเกณฑ์ตามโอกาสที่หายไปนี้ (ราคา ÷ ${pctTxt(c)} · Handling rate × ${pctTxt(c)}):</p><ul class="cvl">`+
       row("฿/register",b.cpreg,T.reg.x,m)+row("฿/connect",b.cps,T.cps&&T.cps.avg,m)+row("Handling rate",b.hr,T.hr&&T.hr.avg,pctTxt)+`</ul>`
-     :`ตอนนี้ปิดการปรับไว้ ใช้เกณฑ์ตามตัวเลขจริง</p>`)+`</div>`;
+     :`ตอนนี้ปิดการปรับไว้ ใช้เกณฑ์ตามตัวเลขจริง</p>`)+adIssueBox()+`</div>`;
 }
+function adIssueBox(){const I=S.crm&&S.crm.adIssues;if(!I||(!I.fixed.length&&!I.bad.length))return"";
+  const nm=id=>esc(AD_NAME.get(id)||id),row=x=>`<tr><td>${esc(x.no)}</td><td>${fd(x.d)}</td><td class="mono">${esc(x.raw)}</td><td>${x.id?`→ <span class="mono">${esc(x.id)}</span><br><small>${nm(x.id)}</small>`:"ไม่ตรงกับโฆษณาไหน"}</td></tr>`;
+  return `<details class="adfix"><summary>adsId พิมพ์ผิดในชีต: แก้ให้อัตโนมัติ <b>${I.fixed.length}</b> SR${I.bad.length?` · ยังจับคู่ไม่ได้ <b class="op bad">${I.bad.length}</b> SR`:""} <small>(กดเพื่อดูรายการ แล้วแก้ในชีต CRM)</small></summary>`+
+    `<p class="cveff">adsId ที่ถูกต้องมี 18 หลัก ถ้าเลขหาย เกิน หรือผิดไม่เกิน 2 ตัว และตรงกับโฆษณาได้ตัวเดียว ระบบจะนับให้โฆษณานั้นเลย</p>`+
+    `<div class="adfix-t"><table><thead><tr><th>SR No</th><th>วันที่</th><th>adsId ในชีต</th><th>นับให้</th></tr></thead><tbody>${I.fixed.map(row).join("")}${I.bad.map(row).join("")}</tbody></table></div></details>`}
 function renderCal(d){
   const {ds,du}=rangeOf(d),pred=day=>day>=ds&&day<=du,lvl=S.calLevel;
   const W=S.calMode==="win"?winForCalibration():null;
@@ -1501,7 +1526,7 @@ function crmTitle(){
 }
 function render(){
   const since=$("since").value,until=$("until").value;
-  if(AD_PAGE.size!==adPageN||Object.values(S.data).some(x=>x&&x.ads&&x.ads.some(a=>a.pages.size&&!AD_PAGE.has(a.id))))recomputeCrm(true);
+  if(knownSig()!==adPageN||Object.values(S.data).some(x=>x&&x.ads&&x.ads.some(a=>a.pages.size&&!AD_PAGE.has(a.id))))recomputeCrm(true);
   document.querySelectorAll("#viewSeg button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.v===S.view));
   const perf=S.view==="perf",win=S.view==="win",cal=S.view==="cal",calWin=cal&&S.calMode==="win";
   document.querySelectorAll(".perf-only").forEach(el=>el.hidden=!perf);document.querySelectorAll(".cal-only").forEach(el=>el.hidden=!cal);
@@ -1612,6 +1637,7 @@ async function loadAll(refresh){
   if(!since||!until||since>until){showMsg("เลือกช่วงวันที่ให้ถูกต้อง (ตั้งแต่ ≤ ถึง)","err");return}
   S.loading.ALL=true;render();
   await Promise.all(REAL_IDS.map(id=>{const d=S.data[id];return refresh||!d||d.key!==id+"|"+since+"|"+until?loadAccount(id,refresh):null}));
+  REAL_IDS.forEach(id=>loadBench(id,false));   /* its ad list (every ad that spent since the CRM began) is what mistyped adsId are matched against */
   const parts=REAL_IDS.map(id=>S.data[id]);
   if(parts.every(d=>d&&d.key.endsWith("|"+since+"|"+until))){
     const acc=sumMetrics(parts.map(d=>d.acc).filter(Boolean));acc.reach=parts.reduce((t,d)=>t+((d.acc&&d.acc.reach)||0),0);ratios(acc);
